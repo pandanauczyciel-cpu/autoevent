@@ -24,9 +24,16 @@ public class AutoEventClient implements ClientModInitializer {
     private static boolean rightClick = true;
     private static boolean turnLeft = true;
 
+    private static Entity target = null;
+
     private static int clickCooldown = 0;
     private static int searchCooldown = 0;
-    private static Entity target = null;
+    private static int detourTicks = 0;
+    private static int stuckTicks = 0;
+    private static int failedAttempts = 0;
+
+    private static float detourYaw = 0;
+    private static double lastDistance = Double.MAX_VALUE;
 
     private static final double IGNORE_X = 120.50;
     private static final double IGNORE_Y = 11.00;
@@ -49,11 +56,15 @@ public class AutoEventClient implements ClientModInitializer {
         while (toggleKey.wasPressed()) {
             enabled = !enabled;
             target = null;
-            clearMovement(client);
+            releaseMovement(client);
+            detourTicks = 0;
+            stuckTicks = 0;
+            failedAttempts = 0;
 
             if (client.player != null) {
                 client.player.sendMessage(Text.literal(
-                    "AutoEvent: " + (enabled ? "WLACZONY" : "WYLACZONY")
+                    "AutoEvent: " +
+                    (enabled ? "WLACZONY" : "WYLACZONY")
                 ), true);
             }
         }
@@ -68,109 +79,179 @@ public class AutoEventClient implements ClientModInitializer {
             }
         }
 
-        if (!enabled || client.player == null ||
-            client.world == null || client.interactionManager == null) {
-            clearMovement(client);
+        if (!enabled) return;
+
+        if (client.player == null || client.world == null ||
+            client.interactionManager == null) {
             return;
         }
 
         if (clickCooldown > 0) clickCooldown--;
         if (searchCooldown > 0) searchCooldown--;
 
-        if (target == null || !target.isAlive() ||
-            !isGift(target) || target.getEntityWorld() != client.world) {
+        if (target != null &&
+            (!target.isAlive() || !isGift(target) ||
+             target.getEntityWorld() != client.world)) {
             target = null;
         }
 
         if (target == null && searchCooldown == 0) {
             target = findNearest(client);
             searchCooldown = 5;
+            detourTicks = 0;
+            stuckTicks = 0;
+            failedAttempts = 0;
+            lastDistance = Double.MAX_VALUE;
         }
 
         if (target == null) {
-            clearMovement(client);
-
-            // Rozglądanie się za prezentem
-            client.player.setYaw(client.player.getYaw() + 4.0F);
-            client.player.setPitch(0);
+            releaseMovement(client);
+            client.player.setYaw(client.player.getYaw() + 2.0F);
             return;
         }
 
         Vec3d eye = client.player.getEyePos();
         Vec3d center = target.getBoundingBox().getCenter();
 
-        Vec3d direction = new Vec3d(
-            center.x - eye.x, 0, center.z - eye.z
-        );
-
-        if (direction.lengthSquared() < 0.001) return;
-
-        Vec3d forward = direction.normalize();
-        Vec3d left = new Vec3d(-forward.z, 0, forward.x);
-        Vec3d right = left.multiply(-1);
-
         double distance = client.player.getEntityPos().distanceTo(center);
 
-        float yaw = (float)(MathHelper.atan2(
-            center.z - eye.z, center.x - eye.x
-        ) * (180.0 / Math.PI)) - 90.0F;
+        // Jeśli prezent jest zbyt wysoko, pomiń go.
+        double heightDifference =
+            center.y - client.player.getEntityPos().y;
 
-        float pitch = (float)(-(MathHelper.atan2(
-            center.y - eye.y,
-            Math.sqrt(Math.pow(center.x - eye.x, 2) +
-                      Math.pow(center.z - eye.z, 2))
-        ) * (180.0 / Math.PI)));
+        if (heightDifference > 2.5) {
+            skipTarget(client);
+            return;
+        }
 
-        client.player.setYaw(yaw);
-        client.player.setPitch(MathHelper.clamp(pitch, -70.0F, 70.0F));
+        float targetYaw = (float)(
+            MathHelper.atan2(center.z - eye.z, center.x - eye.x)
+            * (180.0 / Math.PI)
+        ) - 90.0F;
 
-        if (distance > 3.2) {
-            Box box = client.player.getBoundingBox();
+        float targetPitch = (float)(-(
+            MathHelper.atan2(
+                center.y - eye.y,
+                Math.sqrt(
+                    Math.pow(center.x - eye.x, 2) +
+                    Math.pow(center.z - eye.z, 2)
+                )
+            ) * (180.0 / Math.PI)
+        ));
 
-            boolean frontFree = canMove(client, box, forward);
-            boolean leftFree = canMove(client, box, left);
-            boolean rightFree = canMove(client, box, right);
+        client.player.setPitch(
+            MathHelper.clamp(targetPitch, -70.0F, 70.0F)
+        );
 
-            client.options.forwardKey.setPressed(frontFree);
-            client.options.sprintKey.setPressed(false);
-            client.options.backKey.setPressed(false);
-            client.options.leftKey.setPressed(false);
-            client.options.rightKey.setPressed(false);
-
-            if (!frontFree) {
-                if (turnLeft && leftFree) {
-                    client.options.leftKey.setPressed(true);
-                } else if (rightFree) {
-                    client.options.rightKey.setPressed(true);
-                } else if (leftFree) {
-                    client.options.leftKey.setPressed(true);
-                } else {
-                    client.options.backKey.setPressed(true);
-                }
-
-                turnLeft = !turnLeft;
-            }
-        } else {
-            clearMovement(client);
+        if (distance <= 3.2) {
+            releaseMovement(client);
+            detourTicks = 0;
 
             if (clickCooldown == 0) {
                 if (rightClick) {
                     client.interactionManager.interactEntity(
-                        client.player, target, Hand.MAIN_HAND);
+                        client.player, target, Hand.MAIN_HAND
+                    );
                 } else {
                     client.interactionManager.attackEntity(
-                        client.player, target);
+                        client.player, target
+                    );
                 }
 
                 clickCooldown = 12;
             }
+            return;
         }
+
+        // Sprawdzanie, czy zbliżamy się do prezentu.
+        if (distance < lastDistance - 0.15) {
+            lastDistance = distance;
+            stuckTicks = 0;
+        } else {
+            stuckTicks++;
+        }
+
+        if (stuckTicks > 100) {
+            skipTarget(client);
+            return;
+        }
+
+        Vec3d forward = directionFromYaw(targetYaw);
+        Box playerBox = client.player.getBoundingBox();
+
+        if (detourTicks > 0) {
+            Vec3d detourDirection = directionFromYaw(detourYaw);
+
+            if (canMove(client, playerBox, detourDirection)) {
+                client.player.setYaw(detourYaw);
+                client.options.forwardKey.setPressed(true);
+                client.options.backKey.setPressed(false);
+                client.options.leftKey.setPressed(false);
+                client.options.rightKey.setPressed(false);
+                client.options.sprintKey.setPressed(false);
+                detourTicks--;
+                return;
+            }
+
+            detourTicks = 0;
+        }
+
+        client.player.setYaw(targetYaw);
+
+        if (canMove(client, playerBox, forward)) {
+            releaseSideMovement(client);
+            client.options.forwardKey.setPressed(true);
+            detourTicks = 0;
+            return;
+        }
+
+        // Przeszkoda: próbuj obejść ją z lewej lub prawej.
+        Vec3d left = directionFromYaw(targetYaw - 75.0F);
+        Vec3d right = directionFromYaw(targetYaw + 75.0F);
+
+        boolean leftFree = canMove(client, playerBox, left);
+        boolean rightFree = canMove(client, playerBox, right);
+
+        releaseMovement(client);
+
+        if (turnLeft && leftFree) {
+            detourYaw = targetYaw - 75.0F;
+            detourTicks = 22;
+        } else if (rightFree) {
+            detourYaw = targetYaw + 75.0F;
+            detourTicks = 22;
+        } else if (leftFree) {
+            detourYaw = targetYaw - 75.0F;
+            detourTicks = 22;
+        } else {
+            failedAttempts++;
+            if (failedAttempts >= 4) {
+                skipTarget(client);
+                return;
+            }
+            detourYaw = targetYaw + 160.0F;
+            detourTicks = 15;
+        }
+
+        turnLeft = !turnLeft;
+        client.player.setYaw(detourYaw);
+        client.options.forwardKey.setPressed(true);
     }
 
-    private boolean canMove(MinecraftClient client, Box box, Vec3d direction) {
+    private Vec3d directionFromYaw(float yaw) {
+        double radians = Math.toRadians(yaw);
+        return new Vec3d(
+            -Math.sin(radians), 0, Math.cos(radians)
+        );
+    }
+
+    private boolean canMove(
+        MinecraftClient client, Box box, Vec3d direction
+    ) {
         Vec3d offset = direction.normalize().multiply(0.65);
         return client.world.isSpaceEmpty(
-            client.player, box.offset(offset));
+            client.player, box.offset(offset)
+        );
     }
 
     private Entity findNearest(MinecraftClient client) {
@@ -180,11 +261,17 @@ public class AutoEventClient implements ClientModInitializer {
         for (Entity entity : client.world.getEntities()) {
             if (!isGift(entity) || !entity.isAlive()) continue;
 
-            double d = client.player.squaredDistanceTo(entity);
+            double heightDifference =
+                entity.getBoundingBox().getCenter().y -
+                client.player.getEntityPos().y;
 
-            if (d < bestDistance && d < 32 * 32) {
+            if (heightDifference > 2.5) continue;
+
+            double distance = client.player.squaredDistanceTo(entity);
+
+            if (distance < bestDistance && distance < 32 * 32) {
                 best = entity;
-                bestDistance = d;
+                bestDistance = distance;
             }
         }
 
@@ -196,7 +283,6 @@ public class AutoEventClient implements ClientModInitializer {
 
         Vec3d pos = entity.getEntityPos();
 
-        // Ignorowanie niechcianej encji
         double dx = pos.x - IGNORE_X;
         double dy = pos.y - IGNORE_Y;
         double dz = pos.z - IGNORE_Z;
@@ -204,7 +290,24 @@ public class AutoEventClient implements ClientModInitializer {
         return dx * dx + dy * dy + dz * dz > 2.25;
     }
 
-    private void clearMovement(MinecraftClient client) {
+    private void skipTarget(MinecraftClient client) {
+        target = null;
+        detourTicks = 0;
+        stuckTicks = 0;
+        failedAttempts = 0;
+        lastDistance = Double.MAX_VALUE;
+        searchCooldown = 1;
+        releaseMovement(client);
+    }
+
+    private void releaseSideMovement(MinecraftClient client) {
+        client.options.backKey.setPressed(false);
+        client.options.leftKey.setPressed(false);
+        client.options.rightKey.setPressed(false);
+        client.options.sprintKey.setPressed(false);
+    }
+
+    private void releaseMovement(MinecraftClient client) {
         client.options.forwardKey.setPressed(false);
         client.options.backKey.setPressed(false);
         client.options.leftKey.setPressed(false);
