@@ -24,15 +24,15 @@ public class AutoEventClient implements ClientModInitializer {
     private static boolean rightClick = true;
     private static boolean turnLeft = true;
 
-    private static Entity target = null;
+    private static Entity target;
 
-    private static int clickCooldown = 0;
-    private static int searchCooldown = 0;
-    private static int detourTicks = 0;
-    private static int stuckTicks = 0;
-    private static int failedAttempts = 0;
+    private static int clickCooldown;
+    private static int searchCooldown;
+    private static int detourTicks;
+    private static int stuckTicks;
+    private static int failedAttempts;
 
-    private static float detourYaw = 0;
+    private static float detourYaw;
     private static double lastDistance = Double.MAX_VALUE;
 
     private static final double IGNORE_X = 120.50;
@@ -42,24 +42,32 @@ public class AutoEventClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-            "key.autoevent.toggle", InputUtil.Type.KEYSYM,
-            GLFW.GLFW_KEY_K, KeyBinding.Category.MISC));
+            "key.autoevent.toggle",
+            InputUtil.Type.KEYSYM,
+            GLFW.GLFW_KEY_K,
+            KeyBinding.Category.MISC
+        ));
 
         modeKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-            "key.autoevent.mode", InputUtil.Type.KEYSYM,
-            GLFW.GLFW_KEY_J, KeyBinding.Category.MISC));
+            "key.autoevent.mode",
+            InputUtil.Type.KEYSYM,
+            GLFW.GLFW_KEY_J,
+            KeyBinding.Category.MISC
+        ));
 
-        ClientTickEvents.END_CLIENT_TICK.register(this::tick);
+        ClientTickEvents.START_CLIENT_TICK.register(this::tick);
     }
 
     private void tick(MinecraftClient client) {
         while (toggleKey.wasPressed()) {
             enabled = !enabled;
             target = null;
-            releaseMovement(client);
+            resetMovement(client);
+
             detourTicks = 0;
             stuckTicks = 0;
             failedAttempts = 0;
+            lastDistance = Double.MAX_VALUE;
 
             if (client.player != null) {
                 client.player.sendMessage(Text.literal(
@@ -81,7 +89,8 @@ public class AutoEventClient implements ClientModInitializer {
 
         if (!enabled) return;
 
-        if (client.player == null || client.world == null ||
+        if (client.player == null ||
+            client.world == null ||
             client.interactionManager == null) {
             return;
         }
@@ -90,7 +99,8 @@ public class AutoEventClient implements ClientModInitializer {
         if (searchCooldown > 0) searchCooldown--;
 
         if (target != null &&
-            (!target.isAlive() || !isGift(target) ||
+            (!target.isAlive() ||
+             !isGift(target) ||
              target.getEntityWorld() != client.world)) {
             target = null;
         }
@@ -98,6 +108,7 @@ public class AutoEventClient implements ClientModInitializer {
         if (target == null && searchCooldown == 0) {
             target = findNearest(client);
             searchCooldown = 5;
+
             detourTicks = 0;
             stuckTicks = 0;
             failedAttempts = 0;
@@ -113,9 +124,9 @@ public class AutoEventClient implements ClientModInitializer {
         Vec3d eye = client.player.getEyePos();
         Vec3d center = target.getBoundingBox().getCenter();
 
-        double distance = client.player.getEntityPos().distanceTo(center);
+        double distance =
+            client.player.getEntityPos().distanceTo(center);
 
-        // Jeśli prezent jest zbyt wysoko, pomiń go.
         double heightDifference =
             center.y - client.player.getEntityPos().y;
 
@@ -125,8 +136,10 @@ public class AutoEventClient implements ClientModInitializer {
         }
 
         float targetYaw = (float)(
-            MathHelper.atan2(center.z - eye.z, center.x - eye.x)
-            * (180.0 / Math.PI)
+            MathHelper.atan2(
+                center.z - eye.z,
+                center.x - eye.x
+            ) * (180.0 / Math.PI)
         ) - 90.0F;
 
         float targetPitch = (float)(-(
@@ -150,20 +163,23 @@ public class AutoEventClient implements ClientModInitializer {
             if (clickCooldown == 0) {
                 if (rightClick) {
                     client.interactionManager.interactEntity(
-                        client.player, target, Hand.MAIN_HAND
+                        client.player,
+                        target,
+                        Hand.MAIN_HAND
                     );
                 } else {
                     client.interactionManager.attackEntity(
-                        client.player, target
+                        client.player,
+                        target
                     );
                 }
 
                 clickCooldown = 12;
             }
+
             return;
         }
 
-        // Sprawdzanie, czy zbliżamy się do prezentu.
         if (distance < lastDistance - 0.15) {
             lastDistance = distance;
             stuckTicks = 0;
@@ -176,19 +192,15 @@ public class AutoEventClient implements ClientModInitializer {
             return;
         }
 
-        Vec3d forward = directionFromYaw(targetYaw);
         Box playerBox = client.player.getBoundingBox();
 
+        // Omijanie przeszkody.
         if (detourTicks > 0) {
             Vec3d detourDirection = directionFromYaw(detourYaw);
 
             if (canMove(client, playerBox, detourDirection)) {
                 client.player.setYaw(detourYaw);
-                client.options.forwardKey.setPressed(true);
-                client.options.backKey.setPressed(false);
-                client.options.leftKey.setPressed(false);
-                client.options.rightKey.setPressed(false);
-                client.options.sprintKey.setPressed(false);
+                pressForward(client);
                 detourTicks--;
                 return;
             }
@@ -196,16 +208,15 @@ public class AutoEventClient implements ClientModInitializer {
             detourTicks = 0;
         }
 
+        Vec3d forward = directionFromYaw(targetYaw);
+
         client.player.setYaw(targetYaw);
 
         if (canMove(client, playerBox, forward)) {
-            releaseSideMovement(client);
-            client.options.forwardKey.setPressed(true);
-            detourTicks = 0;
+            pressForward(client);
             return;
         }
 
-        // Przeszkoda: próbuj obejść ją z lewej lub prawej.
         Vec3d left = directionFromYaw(targetYaw - 75.0F);
         Vec3d right = directionFromYaw(targetYaw + 75.0F);
 
@@ -225,32 +236,50 @@ public class AutoEventClient implements ClientModInitializer {
             detourTicks = 22;
         } else {
             failedAttempts++;
+
             if (failedAttempts >= 4) {
                 skipTarget(client);
                 return;
             }
+
             detourYaw = targetYaw + 160.0F;
             detourTicks = 15;
         }
 
         turnLeft = !turnLeft;
+
         client.player.setYaw(detourYaw);
+        pressForward(client);
+    }
+
+    private void pressForward(MinecraftClient client) {
         client.options.forwardKey.setPressed(true);
+        client.options.backKey.setPressed(false);
+        client.options.leftKey.setPressed(false);
+        client.options.rightKey.setPressed(false);
+        client.options.sprintKey.setPressed(false);
     }
 
     private Vec3d directionFromYaw(float yaw) {
         double radians = Math.toRadians(yaw);
+
         return new Vec3d(
-            -Math.sin(radians), 0, Math.cos(radians)
+            -Math.sin(radians),
+            0,
+            Math.cos(radians)
         );
     }
 
     private boolean canMove(
-        MinecraftClient client, Box box, Vec3d direction
+        MinecraftClient client,
+        Box box,
+        Vec3d direction
     ) {
         Vec3d offset = direction.normalize().multiply(0.65);
+
         return client.world.isSpaceEmpty(
-            client.player, box.offset(offset)
+            client.player,
+            box.offset(offset)
         );
     }
 
@@ -267,7 +296,8 @@ public class AutoEventClient implements ClientModInitializer {
 
             if (heightDifference > 2.5) continue;
 
-            double distance = client.player.squaredDistanceTo(entity);
+            double distance =
+                client.player.squaredDistanceTo(entity);
 
             if (distance < bestDistance && distance < 32 * 32) {
                 best = entity;
@@ -279,7 +309,9 @@ public class AutoEventClient implements ClientModInitializer {
     }
 
     private boolean isGift(Entity entity) {
-        if (entity.getType() != EntityType.INTERACTION) return false;
+        if (entity.getType() != EntityType.INTERACTION) {
+            return false;
+        }
 
         Vec3d pos = entity.getEntityPos();
 
@@ -297,14 +329,8 @@ public class AutoEventClient implements ClientModInitializer {
         failedAttempts = 0;
         lastDistance = Double.MAX_VALUE;
         searchCooldown = 1;
-        releaseMovement(client);
-    }
 
-    private void releaseSideMovement(MinecraftClient client) {
-        client.options.backKey.setPressed(false);
-        client.options.leftKey.setPressed(false);
-        client.options.rightKey.setPressed(false);
-        client.options.sprintKey.setPressed(false);
+        releaseMovement(client);
     }
 
     private void releaseMovement(MinecraftClient client) {
@@ -313,5 +339,9 @@ public class AutoEventClient implements ClientModInitializer {
         client.options.leftKey.setPressed(false);
         client.options.rightKey.setPressed(false);
         client.options.sprintKey.setPressed(false);
+    }
+
+    private void resetMovement(MinecraftClient client) {
+        releaseMovement(client);
     }
 }
