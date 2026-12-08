@@ -8,6 +8,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityType;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.math.MathHelper;
@@ -117,12 +118,6 @@ public class AutoEventClient implements ClientModInitializer {
     }
 
     private boolean isGift(Entity entity) {
-        Text name = entity.getCustomName();
-        if (name == null) return false;
-
-        String plain = name.getString().toLowerCase();
-        return plain.contains("prezent poz. 1") ||
-               plain.contains("prezent poz. 2") ||
-               plain.contains("prezent poz. 3");
+        return entity.getType() == EntityType.INTERACTION;
     }
 }
